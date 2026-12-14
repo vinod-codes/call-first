@@ -20,6 +20,8 @@ outcomes, the next version can learn from real labels.
 Run:  python call_first.py
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
@@ -30,9 +32,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-DATA_PATH = "data/leads_anonymised.csv"
-OUT_PATH = "data/ranked_leads.csv"
-CHART_PATH = "outputs/tier_chart.png"
+# Anchor every path to this script's folder, so the pipeline works
+# no matter which directory it is launched from.
+BASE_DIR = Path(__file__).resolve().parent
+DATA_PATH = BASE_DIR / "data" / "leads_anonymised.csv"
+OUT_PATH = BASE_DIR / "data" / "ranked_leads.csv"
+CHART_PATH = BASE_DIR / "outputs" / "tier_chart.png"
 
 # ---------------------------------------------------------------------------
 # 1. Transparent weighted score (0-100). Every weight is a judgement call
@@ -100,14 +105,18 @@ def weighted_score(df):
     s += df["has_decision_maker"].astype(int) * WEIGHTS["has_decision_maker"]
     s += df["google_rating"].fillna(0) / 5.0 * WEIGHTS["google_rating"]
     # Reviews: log scale, capped so the biggest clinic can't dominate.
+    # Guard: if every lead has 0/missing reviews, max_log is 0 and the
+    # division would poison every score with NaN — award 0 instead.
     max_log = np.log1p(df["reviews"].fillna(0).max())
-    s += np.log1p(df["reviews"].fillna(0)) / max_log * WEIGHTS["reviews"]
+    if max_log > 0:
+        s += np.log1p(df["reviews"].fillna(0)) / max_log * WEIGHTS["reviews"]
     s += (df["city_group"] == "Bengaluru") * WEIGHTS["city_bengaluru"]
     s += (df["city_group"] == "Hyderabad") * WEIGHTS["city_hyderabad"]
     s += (df["city_group"] == "Other India") * WEIGHTS["city_other_india"]
     s += df["category"].isin(PRIORITY_CATEGORIES) * WEIGHTS["priority_category"]
     s += df["response_flag"].map(RESPONSE_PENALTY).fillna(0)
-    return s.clip(0, 100).round(1)
+    # Final safety net: a score must never be NaN.
+    return s.fillna(0).clip(0, 100).round(1)
 
 
 def reason_for(row):
@@ -197,8 +206,7 @@ def main():
           f"({', '.join(blocked['business']) if len(blocked) else 'none'})")
 
     # --- 6. Chart: tier sizes + average score ---------------------------
-    import os
-    os.makedirs("outputs", exist_ok=True)
+    CHART_PATH.parent.mkdir(parents=True, exist_ok=True)
     summary = df.groupby("tier_label").agg(
         n=("business", "size"), avg_score=("score", "mean")).loc[
         ["Tier 1 — Call first", "Tier 2 — Call next", "Tier 3 — Call later"]]
